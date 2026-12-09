@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="ContextSync">
+  <!--
+    概念：三根重叠的对勾 = 三个 Agent 的上下文已同步、彼此确认。
+    蓝色底板 + 白色对勾，自前向后透明度递减（100% / 66% / 38%）。
+
+    几何（所有对勾完全相同，仅沿 y 轴平移）：
+      短臂、长臂均为 45°；短臂 150、长臂 300（1:2）；线宽 72，圆头圆角。
+      三层间距 78（垂直距离 ≈ 55），后层露出约 41，前后层之间用遮罩留出 14 的透明缝隙。
+      整体外接框 522 × 528，几何中心落在画布中心 (512, 512)。
+    网格遵循 macOS 图标模板：1024 画布，824 主体，圆角 185，主体下方带标准投影。
+    菜单栏模板图标（ContextSyncTemplate.svg）与此同构。
+  -->
+  <defs>
+    <linearGradient id="tile" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3C8CFF"/>
+      <stop offset="1" stop-color="#1747C9"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="512" y1="100" x2="512" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- 缝隙用遮罩挖空（而不是用底色描边），保证与渐变背景、高光完全一致，不出现色差描边 -->
+    <mask id="clearMiddleAndFront" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#FFFFFF"/>
+      <g fill="none" stroke="#000000" stroke-width="100" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M287 512 L437 662 L737 362"/>
+        <path d="M287 434 L437 584 L737 284"/>
+      </g>
+    </mask>
+    <mask id="clearFront" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#FFFFFF"/>
+      <path d="M287 434 L437 584 L737 284" fill="none" stroke="#000000" stroke-width="100" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity=".28"/>
+    </filter>
+  </defs>
+
+  <!-- 主体 -->
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sheen)"/>
+  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#FFFFFF" stroke-opacity=".12" stroke-width="2"/>
+
+  <!-- 三根对勾：自后向前 -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 透明度放在外层 <g> 上：系统 SVG 渲染器会忽略带 mask 元素自身的 stroke-opacity -->
+    <g opacity=".38"><path d="M287 590 L437 740 L737 440" mask="url(#clearMiddleAndFront)"/></g>
+    <g opacity=".66"><path d="M287 512 L437 662 L737 362" mask="url(#clearFront)"/></g>
+    <path d="M287 434 L437 584 L737 284"/>
+  </g>
+</svg>

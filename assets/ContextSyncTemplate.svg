@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!--
+    菜单栏模板图标：纯黑 + 透明，由系统按明暗模式着色。与 App 图标同构的三根重叠对勾。
+    相比 App 图标加大了线宽占比和缝隙（缝隙 ≈ 0.7pt @18pt），保证 16–18pt 下三层仍可分辨。
+    三层间距 84，整体以 (512, 512) 为中心放大 1.72 倍填满画布。
+  -->
+  <defs>
+    <mask id="clearMiddleAndFront" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#FFFFFF"/>
+      <g fill="none" stroke="#000000" stroke-width="114" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M287 512 L437 662 L737 362"/>
+        <path d="M287 428 L437 578 L737 278"/>
+      </g>
+    </mask>
+    <mask id="clearFront" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="#FFFFFF"/>
+      <path d="M287 428 L437 578 L737 278" fill="none" stroke="#000000" stroke-width="114" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <g transform="translate(512 512) scale(1.72) translate(-512 -512)" fill="none" stroke="#000000" stroke-width="66" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M287 596 L437 746 L737 446" mask="url(#clearMiddleAndFront)"/>
+    <path d="M287 512 L437 662 L737 362" mask="url(#clearFront)"/>
+    <path d="M287 428 L437 578 L737 278"/>
+  </g>
+</svg>

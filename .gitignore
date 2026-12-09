@@ -1,0 +1,12 @@
+.build/
+.swiftpm/
+.DS_Store
+.claude/
+dist/
+.wrangler/
+cloudflare/node_modules/
+cloudflare/.wrangler/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
