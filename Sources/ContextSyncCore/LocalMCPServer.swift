@@ -438,7 +438,7 @@ public final class LocalMCPServer: @unchecked Sendable {
                 notifyDataChanged()
             }
             let limit = arguments["limit"].flatMap({ if case let .number(v) = $0 { return Int(v) }; return nil }) ?? 10
-            if policyStore.allows(agent: agent, projectID: identity.id, sessionID: string(arguments["session_id"])) {
+            if policyStore.allows(resolution: resolution, projectID: identity.id, sessionID: string(arguments["session_id"])) {
                 cloud?.touch(projectID: identity.id)
                 cloud?.backfill(projectID: identity.id, limit: limit, waitFirstTime: true)
             }
@@ -447,7 +447,7 @@ public final class LocalMCPServer: @unchecked Sendable {
 
         case "sync_push":
             let event = try makeEvent(arguments, agent: agent)
-            let decision = policyStore.evaluate(agent: event.agentName, projectID: event.projectID, sessionID: event.sessionID)
+            let decision = policyStore.evaluate(resolution: resolution, projectID: event.projectID, sessionID: event.sessionID)
             let allowed = decision.isAllowed
             try store.registerProject(id: event.projectID, path: event.projectPath, name: nil, remote: event.repoRemote)
             if let sessionID = event.sessionID {
@@ -517,7 +517,13 @@ public final class LocalMCPServer: @unchecked Sendable {
 
         let effectiveAllowed: Bool?
         let syncReason: String
-        if let problem = cloudStatus?.configurationProblem {
+        if !resolution.isRecognized {
+            effectiveAllowed = false
+            syncReason = SyncPolicyDecision.deniedUnrecognizedClient(
+                clientName: resolution.rawClientName ?? resolution.resolvedAgent,
+                reportedAgent: resolution.reportedAgentName
+            ).denialReason ?? "客户端尚未识别归类，仅存本机"
+        } else if let problem = cloudStatus?.configurationProblem {
             effectiveAllowed = false
             syncReason = "云端配置异常：\(problem)"
         } else if !workerConfigured {

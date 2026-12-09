@@ -39,7 +39,8 @@ public final class SQLiteStore: @unchecked Sendable {
           payload BLOB NOT NULL,
           uploaded INTEGER NOT NULL DEFAULT 0,
           created_at REAL NOT NULL,
-          deleted_at REAL
+          deleted_at REAL,
+          last_sent_at REAL
         );
         CREATE TABLE IF NOT EXISTS projects (
           project_id TEXT PRIMARY KEY,
@@ -67,7 +68,8 @@ public final class SQLiteStore: @unchecked Sendable {
           session_id TEXT,
           scope TEXT NOT NULL,
           created_at REAL NOT NULL,
-          uploaded INTEGER NOT NULL DEFAULT 0
+          uploaded INTEGER NOT NULL DEFAULT 0,
+          last_sent_at REAL
         );
         CREATE TABLE IF NOT EXISTS audit_log (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -105,6 +107,8 @@ public final class SQLiteStore: @unchecked Sendable {
         """)
         try? execute("ALTER TABLE events ADD COLUMN session_id TEXT;")
         try? execute("ALTER TABLE events ADD COLUMN deleted_at REAL;")
+        try? execute("ALTER TABLE events ADD COLUMN last_sent_at REAL;")
+        try? execute("ALTER TABLE deletion_outbox ADD COLUMN last_sent_at REAL;")
         try? execute("ALTER TABLE projects ADD COLUMN deleted_up_to REAL;")
         try? execute("ALTER TABLE sessions ADD COLUMN deleted_up_to REAL;")
         try? execute("UPDATE events SET session_id = NULL WHERE session_id = '';")
@@ -189,9 +193,11 @@ public final class SQLiteStore: @unchecked Sendable {
         }
     }
 
-    public func insert(_ event: ContextEvent, state: UploadState = .pending) throws {
+    /// 写入事件；返回是否为首次有效插入（未重复且未早于删除水位线）。
+    @discardableResult
+    public func insert(_ event: ContextEvent, state: UploadState = .pending) throws -> Bool {
         let data = try JSONEncoder.contextSync.encode(event)
-        try queue.sync {
+        return try queue.sync {
             let createdAt = event.createdAt.timeIntervalSince1970
             let deletedAt = try watermark(projectID: event.projectID, sessionID: event.sessionID).flatMap { createdAt <= $0 ? $0 : nil }
             try withStatement("INSERT OR IGNORE INTO events(event_id, project_id, session_id, payload, uploaded, created_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?)") { statement in
@@ -204,6 +210,35 @@ public final class SQLiteStore: @unchecked Sendable {
                 if let deletedAt { sqlite3_bind_double(statement, 7, deletedAt) } else { sqlite3_bind_null(statement, 7) }
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
             }
+            return sqlite3_changes(database) > 0 && deletedAt == nil
+        }
+    }
+
+    public func markSent(eventID: String, at date: Date = Date()) throws {
+        let ts = date.timeIntervalSince1970
+        try queue.sync {
+            try inTransaction {
+                try withStatement("UPDATE events SET last_sent_at = ? WHERE event_id = ?") { statement in
+                    sqlite3_bind_double(statement, 1, ts)
+                    sqlite3_bind_text(statement, 2, eventID, -1, SQLITE_TRANSIENT)
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
+                }
+                try withStatement("UPDATE deletion_outbox SET last_sent_at = ? WHERE event_id = ?") { statement in
+                    sqlite3_bind_double(statement, 1, ts)
+                    sqlite3_bind_text(statement, 2, eventID, -1, SQLITE_TRANSIENT)
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
+                }
+            }
+        }
+    }
+
+    public func wasEverSent(eventID: String) -> Bool {
+        queue.sync {
+            (try? withStatement("SELECT 1 FROM events WHERE event_id = ? AND last_sent_at IS NOT NULL UNION ALL SELECT 1 FROM deletion_outbox WHERE event_id = ? AND last_sent_at IS NOT NULL LIMIT 1") { statement in
+                sqlite3_bind_text(statement, 1, eventID, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(statement, 2, eventID, -1, SQLITE_TRANSIENT)
+                return sqlite3_step(statement) == SQLITE_ROW
+            }) ?? false
         }
     }
 
@@ -523,9 +558,72 @@ public final class SQLiteStore: @unchecked Sendable {
             }
             return list
         }
-        for name in names where AgentName.match(name, customRules: customRules) != nil {
+        for name in names {
+            guard let hit = AgentName.match(name, customRules: customRules) else { continue }
+            try reattributeClientRecordsLocked(from: name, to: hit.agent)
             try withStatement("DELETE FROM unknown_clients WHERE client_name = ?") { statement in
                 sqlite3_bind_text(statement, 1, name, -1, SQLITE_TRANSIENT)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
+            }
+        }
+    }
+
+    private func reattributeClientRecordsLocked(from oldName: String, to newAgent: String) throws {
+        let oldTrimmed = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTrimmed = newAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !oldTrimmed.isEmpty, !newTrimmed.isEmpty, oldTrimmed != newTrimmed else { return }
+
+        try withStatement("UPDATE sessions SET agent_name = ? WHERE agent_name = ?") { statement in
+            sqlite3_bind_text(statement, 1, newTrimmed, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 2, oldTrimmed, -1, SQLITE_TRANSIENT)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
+        }
+        try withStatement("UPDATE audit_log SET agent_name = ? WHERE client_name = ? OR agent_name = ?") { statement in
+            sqlite3_bind_text(statement, 1, newTrimmed, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 2, oldTrimmed, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 3, oldTrimmed, -1, SQLITE_TRANSIENT)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
+        }
+
+        let candidates: [(eventID: String, event: ContextEvent)] = try withStatement("SELECT event_id, payload FROM events WHERE instr(CAST(payload AS TEXT), ?) > 0") { statement in
+            sqlite3_bind_text(statement, 1, oldTrimmed, -1, SQLITE_TRANSIENT)
+            var list: [(String, ContextEvent)] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let id = optionalText(statement, 0),
+                      let bytes = sqlite3_column_blob(statement, 1) else { continue }
+                let size = Int(sqlite3_column_bytes(statement, 1))
+                if let ev = try? JSONDecoder.contextSync.decode(ContextEvent.self, from: Data(bytes: bytes, count: size)),
+                   ev.agentName == oldTrimmed {
+                    list.append((id, ev))
+                }
+            }
+            return list
+        }
+
+        for (eventID, oldEvent) in candidates {
+            let updatedEvent = ContextEvent(
+                type: oldEvent.type,
+                eventID: oldEvent.eventID,
+                projectID: oldEvent.projectID,
+                projectPath: oldEvent.projectPath,
+                machineID: oldEvent.machineID,
+                agentName: newTrimmed,
+                sessionID: oldEvent.sessionID,
+                threadID: oldEvent.threadID,
+                parentSessionID: oldEvent.parentSessionID,
+                isMainThread: oldEvent.isMainThread,
+                repoRemote: oldEvent.repoRemote,
+                branch: oldEvent.branch,
+                commitSHA: oldEvent.commitSHA,
+                summary: oldEvent.summary,
+                filesChanged: oldEvent.filesChanged,
+                nextSteps: oldEvent.nextSteps,
+                createdAt: oldEvent.createdAt
+            )
+            let data = try JSONEncoder.contextSync.encode(updatedEvent)
+            try withStatement("UPDATE events SET payload = ? WHERE event_id = ?") { statement in
+                _ = data.withUnsafeBytes { raw in sqlite3_bind_blob(statement, 1, raw.baseAddress, Int32(data.count), SQLITE_TRANSIENT) }
+                sqlite3_bind_text(statement, 2, eventID, -1, SQLITE_TRANSIENT)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw StoreError.query }
             }
         }
@@ -607,7 +705,7 @@ public final class SQLiteStore: @unchecked Sendable {
         }
     }
 
-    /// 一键归类未知客户端：创建自定义规则并清理对应未知客户端提示。
+    /// 一键归类未知客户端：创建自定义规则、归并历史本机记录，并清理对应未知客户端提示。
     @discardableResult
     public func classifyUnknownClient(
         _ clientName: String,
@@ -617,8 +715,13 @@ public final class SQLiteStore: @unchecked Sendable {
     ) throws -> AgentRule {
         let effectivePattern = (pattern ?? clientName).trimmingCharacters(in: .whitespacesAndNewlines)
         let rule = try addAgentRule(agentName: agentName, matchKind: matchKind, pattern: effectivePattern)
-        try deleteUnknownClient(clientName)
         let trimmed = clientName.trimmingCharacters(in: .whitespacesAndNewlines)
+        try queue.sync {
+            try inTransaction {
+                try reattributeClientRecordsLocked(from: trimmed, to: rule.agentName)
+            }
+        }
+        try deleteUnknownClient(clientName)
         if trimmed != clientName { try deleteUnknownClient(trimmed) }
         return rule
     }
@@ -660,18 +763,25 @@ public final class SQLiteStore: @unchecked Sendable {
     }
 
     public func listAuditEntries(action: AuditAction? = nil, limit: Int = 200) throws -> [AuditEntry] {
+        try listAuditEntries(actions: action.map { [$0] }, limit: limit)
+    }
+
+    public func listAuditEntries(actions: [AuditAction]?, limit: Int = 200) throws -> [AuditEntry] {
         let bounded = Int32(min(max(limit, 1), 1000))
+        let filter = actions ?? []
         return try queue.sync {
-            let sql = action == nil
-                ? "SELECT id, action, event_id, project_id, session_id, agent_name, client_name, summary, target_worker, reason, payload, created_at FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?"
-                : "SELECT id, action, event_id, project_id, session_id, agent_name, client_name, summary, target_worker, reason, payload, created_at FROM audit_log WHERE action = ? ORDER BY created_at DESC, id DESC LIMIT ?"
+            let sql: String
+            if filter.isEmpty {
+                sql = "SELECT id, action, event_id, project_id, session_id, agent_name, client_name, summary, target_worker, reason, payload, created_at FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?"
+            } else {
+                let placeholders = Array(repeating: "?", count: filter.count).joined(separator: ", ")
+                sql = "SELECT id, action, event_id, project_id, session_id, agent_name, client_name, summary, target_worker, reason, payload, created_at FROM audit_log WHERE action IN (\(placeholders)) ORDER BY created_at DESC, id DESC LIMIT ?"
+            }
             return try withStatement(sql) { statement in
-                if let action {
-                    sqlite3_bind_text(statement, 1, action.rawValue, -1, SQLITE_TRANSIENT)
-                    sqlite3_bind_int(statement, 2, bounded)
-                } else {
-                    sqlite3_bind_int(statement, 1, bounded)
+                for (index, item) in filter.enumerated() {
+                    sqlite3_bind_text(statement, Int32(index + 1), item.rawValue, -1, SQLITE_TRANSIENT)
                 }
+                sqlite3_bind_int(statement, Int32(filter.count + 1), bounded)
                 var result: [AuditEntry] = []
                 while sqlite3_step(statement) == SQLITE_ROW {
                     guard let actionRaw = optionalText(statement, 1),

@@ -7,7 +7,7 @@ final class ActivitySettingsViewController: NSViewController, NSTableViewDataSou
     private var entries: [AuditEntry] = []
     private var projectTitles: [String: String] = [:]
 
-    private let filterControl = NSSegmentedControl(labels: ["全部", "本机写入", "已上传", "拒绝上传", "删除"], trackingMode: .selectOne, target: nil, action: nil)
+    private let filterControl = NSSegmentedControl(labels: ["全部", "本机写入", "上传", "云端接收", "拒绝上传", "删除"], trackingMode: .selectOne, target: nil, action: nil)
     private let countLabel = NSTextField(labelWithString: "")
     private let clearButton = NSButton(title: "清空记录…", target: nil, action: nil)
     private let tableView = NSTableView()
@@ -95,12 +95,13 @@ final class ActivitySettingsViewController: NSViewController, NSTableViewDataSou
         reloadData()
     }
 
-    private var selectedActionFilter: AuditAction? {
+    private var selectedActionFilters: [AuditAction]? {
         switch filterControl.selectedSegment {
-        case 1: return .write
-        case 2: return .upload
-        case 3: return .uploadDenied
-        case 4: return .delete
+        case 1: return [.write]
+        case 2: return [.uploadSent, .upload]
+        case 3: return [.remoteReceived]
+        case 4: return [.uploadDenied]
+        case 5: return [.delete]
         default: return nil
         }
     }
@@ -112,7 +113,7 @@ final class ActivitySettingsViewController: NSViewController, NSTableViewDataSou
     @objc private func reloadData() {
         let projects = (try? store.listProjects(limit: 500)) ?? []
         projectTitles = Dictionary(projects.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
-        entries = (try? store.listAuditEntries(action: selectedActionFilter, limit: 300)) ?? []
+        entries = (try? store.listAuditEntries(actions: selectedActionFilters, limit: 300)) ?? []
         countLabel.stringValue = "\(entries.count) 条"
         clearButton.isEnabled = !entries.isEmpty
         emptyLabel.isHidden = !entries.isEmpty
@@ -236,7 +237,9 @@ final class ActivitySettingsViewController: NSViewController, NSTableViewDataSou
         let badgeColor: NSColor = {
             switch entry.action {
             case .write: return .systemBlue
+            case .uploadSent: return .systemTeal
             case .upload: return .systemGreen
+            case .remoteReceived: return .systemPurple
             case .uploadDenied: return .systemOrange
             case .delete: return .systemRed
             }
@@ -268,7 +271,8 @@ final class ActivitySettingsViewController: NSViewController, NSTableViewDataSou
         topRow.spacing = 6
 
         var detailParts = [entry.summary]
-        if let worker = entry.targetWorker, entry.action == .upload || entry.action == .delete {
+        if let worker = entry.targetWorker,
+           entry.action == .uploadSent || entry.action == .upload || entry.action == .remoteReceived || entry.action == .delete {
             detailParts.append("→ \(worker)")
         }
         if let reason = entry.reason, !reason.isEmpty {

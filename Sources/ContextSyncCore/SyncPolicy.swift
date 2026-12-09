@@ -28,6 +28,7 @@ public struct AgentSyncPolicy: Codable, Sendable, Equatable {
 
 public enum SyncPolicyDecision: Sendable, Equatable {
     case allowed
+    case deniedUnrecognizedClient(clientName: String, reportedAgent: String?)
     case deniedAgentDisabled(agent: String)
     case deniedProjectNotSelected(agent: String, projectID: String)
     case deniedSessionMissing(agent: String)
@@ -42,6 +43,11 @@ public enum SyncPolicyDecision: Sendable, Equatable {
         switch self {
         case .allowed:
             return nil
+        case let .deniedUnrecognizedClient(clientName, reportedAgent):
+            if let reportedAgent, !reportedAgent.isEmpty {
+                return "客户端「\(clientName)」尚未识别归类（模型自报为「\(reportedAgent)」），完成归类前仅存本机"
+            }
+            return "客户端「\(clientName)」尚未识别归类，完成归类前仅存本机"
         case let .deniedAgentDisabled(agent):
             return "Agent「\(agent)」未开启云同步（仅存本机）"
         case let .deniedProjectNotSelected(agent, projectID):
@@ -96,6 +102,20 @@ public final class SyncPolicyStore: @unchecked Sendable {
             defaults.set(try? JSONEncoder().encode(values), forKey: key)
         }
         NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+
+    public func evaluate(resolution: AgentResolution, projectID: String, sessionID: String?) -> SyncPolicyDecision {
+        guard resolution.isRecognized else {
+            return .deniedUnrecognizedClient(
+                clientName: resolution.rawClientName ?? resolution.resolvedAgent,
+                reportedAgent: resolution.reportedAgentName
+            )
+        }
+        return evaluate(agent: resolution.resolvedAgent, projectID: projectID, sessionID: sessionID)
+    }
+
+    public func allows(resolution: AgentResolution, projectID: String, sessionID: String?) -> Bool {
+        evaluate(resolution: resolution, projectID: projectID, sessionID: sessionID).isAllowed
     }
 
     public func evaluate(agent: String, projectID: String, sessionID: String?) -> SyncPolicyDecision {

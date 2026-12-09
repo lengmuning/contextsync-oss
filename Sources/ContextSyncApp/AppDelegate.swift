@@ -35,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             server.start()
             setUpStatusItem()
+            NotificationCenter.default.addObserver(self, selector: #selector(unknownClientsChanged), name: ContextSyncNotifications.unknownClientsDidChange, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(unknownClientsChanged), name: ContextSyncNotifications.agentRulesDidChange, object: nil)
             RemoteAgentIcons.refreshIfNeeded()
             if UserDefaults.standard.data(forKey: AppConstants.syncPoliciesDefaultsKey) == nil {
                 openSettings(pane: .sync)
@@ -145,6 +147,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         rebuildUnknownClientMenuItems()
+        updateStatusBarBadge()
+    }
+
+    @objc private func unknownClientsChanged() {
+        updateStatusBarBadge()
+    }
+
+    private func updateStatusBarBadge() {
+        guard let button = statusItem?.button, let store else { return }
+        let unknowns = (try? store.listUnknownClients(includeDismissed: false)) ?? []
+        if unknowns.isEmpty {
+            statusItem.length = NSStatusItem.squareLength
+            button.title = ""
+            button.attributedTitle = NSAttributedString(string: "")
+            button.toolTip = AppConstants.appDisplayName
+        } else {
+            statusItem.length = NSStatusItem.variableLength
+            button.imagePosition = .imageLeading
+            button.attributedTitle = NSAttributedString(
+                string: " ●",
+                attributes: [
+                    .foregroundColor: NSColor.systemOrange,
+                    .font: NSFont.systemFont(ofSize: 9, weight: .bold)
+                ]
+            )
+            let names = unknowns.prefix(3).map(\.clientName).joined(separator: "、")
+            let suffix = unknowns.count > 3 ? " 等 \(unknowns.count) 个" : ""
+            button.toolTip = "\(AppConstants.appDisplayName) · 发现新的 Agent：\(names)\(suffix)"
+        }
     }
 
     private func rebuildUnknownClientMenuItems() {

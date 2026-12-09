@@ -131,25 +131,38 @@ public enum AgentName {
         match(raw, customRules: customRules)?.agent
     }
 
-    /// 完整解析：优先 clientInfo.name，其次 agent_name；返回命中来源与是否被识别。
+    /// 完整解析：只要客户端上报了非空的 `clientInfo.name` 但未命中任何规则，
+    /// 绝不回退匹配模型自报的 `agent_name`（防止未知客户端冒用已授权 Agent 的云同步权限）。
+    /// 仅当没有 `clientInfo.name`（如 Pi 的无状态 curl 调用）时才按 `agent_name` 识别。
     public static func resolve(clientName: String?, reportedAgent: String?, customRules: [AgentRule] = []) -> AgentResolution {
         let rawClient = clientName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let rawAgent = reportedAgent?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 
-        if let hit = match(rawClient, customRules: customRules) {
+        if let rawClient {
+            if let hit = match(rawClient, customRules: customRules) {
+                return AgentResolution(
+                    rawClientName: rawClient,
+                    reportedAgentName: rawAgent,
+                    resolvedAgent: hit.agent,
+                    isRecognized: true,
+                    clientInfoRecognized: true,
+                    source: hit.isCustom ? .customRuleOnClientInfo : .builtInRuleOnClientInfo,
+                    matchedRule: hit.ruleSummary
+                )
+            }
             return AgentResolution(
                 rawClientName: rawClient,
                 reportedAgentName: rawAgent,
-                resolvedAgent: hit.agent,
-                isRecognized: true,
-                clientInfoRecognized: true,
-                source: hit.isCustom ? .customRuleOnClientInfo : .builtInRuleOnClientInfo,
-                matchedRule: hit.ruleSummary
+                resolvedAgent: rawClient,
+                isRecognized: false,
+                clientInfoRecognized: false,
+                source: .fallbackClientInfo,
+                matchedRule: nil
             )
         }
         if let hit = match(rawAgent, customRules: customRules) {
             return AgentResolution(
-                rawClientName: rawClient,
+                rawClientName: nil,
                 reportedAgentName: rawAgent,
                 resolvedAgent: hit.agent,
                 isRecognized: true,
@@ -160,23 +173,12 @@ public enum AgentName {
         }
         if let rawAgent {
             return AgentResolution(
-                rawClientName: rawClient,
+                rawClientName: nil,
                 reportedAgentName: rawAgent,
                 resolvedAgent: rawAgent,
                 isRecognized: false,
                 clientInfoRecognized: false,
                 source: .fallbackArgument,
-                matchedRule: nil
-            )
-        }
-        if let rawClient {
-            return AgentResolution(
-                rawClientName: rawClient,
-                reportedAgentName: nil,
-                resolvedAgent: rawClient,
-                isRecognized: false,
-                clientInfoRecognized: false,
-                source: .fallbackClientInfo,
                 matchedRule: nil
             )
         }

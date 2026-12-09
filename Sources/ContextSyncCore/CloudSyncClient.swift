@@ -175,6 +175,13 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
         }
     }
 
+    func simulateDisconnectForTesting(projectID: String) {
+        queue.sync {
+            self.rooms[projectID]?.isOpen = false
+            self.rooms[projectID]?.inFlight.removeAll()
+        }
+    }
+
     // MARK: - 以下全部在 queue 上执行
 
     private func tick() {
@@ -203,7 +210,11 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
             let decision = policyStore.evaluate(agent: event.agentName, projectID: event.projectID, sessionID: event.sessionID)
             guard !decision.isAllowed else { continue }
             revokedIDs.append(event.eventID)
-            let reason = "上传前同步授权已撤销：\(decision.denialReason ?? "未授权")"
+            let wasSent = store.wasEverSent(eventID: event.eventID)
+            let prefix = wasSent
+                ? "同步授权已撤销，停止重发（注：此前已向云端发送过该记录但未收到确认）"
+                : "上传前同步授权已撤销（数据未离开本机）"
+            let reason = "\(prefix)：\(decision.denialReason ?? "未授权")"
             _ = try? store.appendAudit(AuditEntry(
                 action: .uploadDenied,
                 eventID: event.eventID,
@@ -287,33 +298,53 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
         let now = Date()
         let encoder = JSONEncoder.contextSync
         let worker = config.sanitizedWorkerDisplay ?? config.wsURL?.absoluteString ?? "unknown-worker"
+        var auditAdded = false
         func needsSend(_ id: String) -> Bool {
             room.inFlight[id].map { now.timeIntervalSince($0.sentAt) > Self.resendAfter } ?? true
         }
 
         for deletion in (try? store.pendingDeletions(projectID: room.projectID)) ?? [] where needsSend(deletion.eventID) {
             if let data = try? encoder.encode(deletion), let text = String(data: data, encoding: .utf8) {
+                let summary = deletion.scope == "project" ? "删除项目云端上下文" : "删除会话云端上下文"
+                let isRetry = store.wasEverSent(eventID: deletion.eventID)
+                try? store.markSent(eventID: deletion.eventID, at: now)
                 room.inFlight[deletion.eventID] = InFlightRecord(
                     sentAt: now,
                     isDeletion: true,
                     projectID: deletion.projectID,
                     sessionID: deletion.sessionID,
                     agentName: nil,
-                    summary: deletion.scope == "project" ? "删除项目云端上下文" : "删除会话云端上下文",
+                    summary: summary,
                     targetWorker: worker,
                     payload: text
                 )
+                _ = try? store.appendAudit(AuditEntry(
+                    action: .uploadSent,
+                    eventID: deletion.eventID,
+                    projectID: deletion.projectID,
+                    sessionID: deletion.sessionID,
+                    agentName: nil,
+                    clientName: nil,
+                    summary: summary,
+                    targetWorker: worker,
+                    reason: isRetry ? "超时未收到确认，重新发往云端（待确认）" : "已发往云端 Worker，等待确认",
+                    payload: text
+                ))
+                auditAdded = true
                 deliver(deletion.eventID, text)
             }
         }
 
         var revoked: [String] = []
-        var auditAdded = false
         for event in (try? store.pending(projectID: room.projectID)) ?? [] where needsSend(event.eventID) {
             let decision = policyStore.evaluate(agent: event.agentName, projectID: event.projectID, sessionID: event.sessionID)
             guard decision.isAllowed else {
                 revoked.append(event.eventID)
-                let reason = "上传前同步授权已撤销：\(decision.denialReason ?? "未授权")"
+                let wasSent = store.wasEverSent(eventID: event.eventID)
+                let prefix = wasSent
+                    ? "同步授权已撤销，停止重发（注：此前已向云端发送过该记录但未收到确认）"
+                    : "上传前同步授权已撤销（数据未离开本机）"
+                let reason = "\(prefix)：\(decision.denialReason ?? "未授权")"
                 _ = try? store.appendAudit(AuditEntry(
                     action: .uploadDenied,
                     eventID: event.eventID,
@@ -330,6 +361,8 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
                 continue
             }
             if let data = try? encoder.encode(event.forUpload()), let text = String(data: data, encoding: .utf8) {
+                let isRetry = store.wasEverSent(eventID: event.eventID)
+                try? store.markSent(eventID: event.eventID, at: now)
                 room.inFlight[event.eventID] = InFlightRecord(
                     sentAt: now,
                     isDeletion: false,
@@ -340,6 +373,19 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
                     targetWorker: worker,
                     payload: text
                 )
+                _ = try? store.appendAudit(AuditEntry(
+                    action: .uploadSent,
+                    eventID: event.eventID,
+                    projectID: event.projectID,
+                    sessionID: event.sessionID,
+                    agentName: event.agentName,
+                    clientName: nil,
+                    summary: event.summary,
+                    targetWorker: worker,
+                    reason: isRetry ? "超时未收到确认，重新发往云端（待确认）" : "已发往云端 Worker，等待确认",
+                    payload: text
+                ))
+                auditAdded = true
                 deliver(event.eventID, text)
             }
         }
@@ -373,13 +419,17 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
 
         let done = DispatchSemaphore(value: 0)
         let store = self.store
+        let targetWorker = cfg.sanitizedWorkerDisplay ?? httpURL.absoluteString
         Task.detached { [weak self] in
-            let outcome = await Self.fetchBackfill(projectID: projectID, limit: wanted, httpURL: httpURL, token: token, store: store)
+            let outcome = await Self.fetchBackfill(projectID: projectID, limit: wanted, httpURL: httpURL, token: token, targetWorker: targetWorker, store: store)
             if let client = self {
                 client.queue.async { client.finishBackfill(projectID: projectID, generation: currentGeneration, depth: depth, wanted: wanted, outcome: outcome) }
             }
             done.signal()
-            await MainActor.run { NotificationCenter.default.post(name: Self.dataDidChange, object: nil) }
+            await MainActor.run {
+                NotificationCenter.default.post(name: Self.dataDidChange, object: nil)
+                NotificationCenter.default.post(name: ContextSyncNotifications.auditLogDidChange, object: nil)
+            }
         }
         return done
     }
@@ -399,7 +449,7 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
 
     private enum BackfillOutcome: Sendable { case success, failure(String) }
 
-    private static func fetchBackfill(projectID: String, limit: Int, httpURL: URL, token: String, store: SQLiteStore) async -> BackfillOutcome {
+    private static func fetchBackfill(projectID: String, limit: Int, httpURL: URL, token: String, targetWorker: String?, store: SQLiteStore) async -> BackfillOutcome {
         func call(_ tool: String, _ arguments: [String: Any]) async throws -> String {
             var request = URLRequest(url: httpURL)
             request.httpMethod = "POST"
@@ -427,7 +477,7 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
             }
             let rowsText = try await call("sync_pull", ["project_id": projectID, "limit": limit])
             let events = try JSONDecoder.contextSync.decode([ContextEvent].self, from: Data(rowsText.utf8))
-            for event in events { storeRemote(event, in: store) }
+            for event in events { _ = storeRemote(event, in: store, targetWorker: targetWorker) }
             return .success
         } catch let error as BackfillError {
             return .failure(error.message)
@@ -463,14 +513,31 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
         return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
 
-    private static func storeRemote(_ event: ContextEvent, in store: SQLiteStore) {
+    @discardableResult
+    private static func storeRemote(_ event: ContextEvent, in store: SQLiteStore, targetWorker: String?) -> Bool {
         if !store.isTombstoned(event) {
             try? store.registerProject(id: event.projectID, path: nil, name: nil, remote: event.repoRemote)
             if let sessionID = event.sessionID {
                 try? store.registerSession(id: sessionID, projectID: event.projectID, agent: event.agentName, threadID: event.threadID, parent: event.parentSessionID, main: event.isMainThread, seenAt: event.createdAt)
             }
         }
-        try? store.insert(event, state: .uploaded)
+        let inserted = (try? store.insert(event, state: .uploaded)) ?? false
+        if inserted {
+            let payloadText = try? String(data: JSONEncoder.contextSync.encode(event), encoding: .utf8)
+            _ = try? store.appendAudit(AuditEntry(
+                action: .remoteReceived,
+                eventID: event.eventID,
+                projectID: event.projectID,
+                sessionID: event.sessionID,
+                agentName: event.agentName,
+                clientName: nil,
+                summary: event.summary,
+                targetWorker: targetWorker,
+                reason: event.machineID.isEmpty ? "从云端同步接收" : "从云端同步接收（来源机器：\(event.machineID)）",
+                payload: payloadText
+            ))
+        }
+        return inserted
     }
 
     private func handleIncoming(_ data: Data, room: Room) {
@@ -482,7 +549,7 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
                 lastError = nil
                 if let sent {
                     let action: AuditAction = sent.isDeletion ? .delete : .upload
-                    let reason = sent.isDeletion ? "云端已确认执行删除" : nil
+                    let reason = sent.isDeletion ? "云端已确认执行删除" : "云端已确认写入"
                     _ = try? store.appendAudit(AuditEntry(
                         action: action,
                         eventID: eventID,
@@ -541,8 +608,11 @@ public final class CloudSyncClient: NSObject, URLSessionWebSocketDelegate, @unch
             return
         }
         if let event = try? JSONDecoder.contextSync.decode(ContextEvent.self, from: data) {
-            Self.storeRemote(event, in: store)
-            DispatchQueue.main.async { NotificationCenter.default.post(name: Self.dataDidChange, object: nil) }
+            if Self.storeRemote(event, in: store, targetWorker: config.sanitizedWorkerDisplay) {
+                notifyDataAndAuditChanged()
+            } else {
+                DispatchQueue.main.async { NotificationCenter.default.post(name: Self.dataDidChange, object: nil) }
+            }
         }
     }
 

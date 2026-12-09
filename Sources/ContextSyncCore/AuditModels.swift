@@ -2,14 +2,18 @@ import Foundation
 
 public enum AuditAction: String, Codable, Sendable, CaseIterable {
     case write = "write"
+    case uploadSent = "upload_sent"
     case upload = "upload"
+    case remoteReceived = "remote_received"
     case uploadDenied = "upload_denied"
     case delete = "delete"
 
     public var displayTitle: String {
         switch self {
         case .write: return "本机写入"
+        case .uploadSent: return "已发送（待确认）"
         case .upload: return "已上传"
+        case .remoteReceived: return "云端接收"
         case .uploadDenied: return "拒绝上传"
         case .delete: return "删除"
         }
