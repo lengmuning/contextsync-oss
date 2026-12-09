@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 enum AppResources {
     static func url(forResource name: String, withExtension ext: String) -> URL? {
@@ -16,5 +16,23 @@ enum AppResources {
             return Bundle.module.url(forResource: name, withExtension: ext)
         }
         return nil
+    }
+
+    @MainActor
+    static func appLogoImage(size: CGFloat = 128) -> NSImage? {
+        let image: NSImage?
+        if let svgURL = url(forResource: "ContextSyncLogo", withExtension: "svg"),
+           let loaded = NSImage(contentsOf: svgURL) {
+            image = loaded
+        } else if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                  let loaded = NSImage(contentsOf: icnsURL) {
+            image = loaded
+        } else {
+            image = nil
+        }
+        guard let image else { return nil }
+        image.size = NSSize(width: size, height: size)
+        image.isTemplate = false
+        return image
     }
 }

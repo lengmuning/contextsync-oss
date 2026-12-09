@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dynamicUnknownItems: [NSMenuItem] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let logo = AppResources.appLogoImage(size: 512) {
+            NSApp.applicationIconImage = logo
+        }
         guard acquireSingleInstanceLock() else { return }
         do {
             let store = try SQLiteStore()
@@ -106,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("活动与审计…", #selector(openActivityFromMenu)))
         menu.addItem(item("设置…", #selector(openSettingsFromMenu), key: ","))
         menu.addItem(.separator())
+        menu.addItem(item("关于 ContextSync OSS", #selector(openAboutPanel)))
         menu.addItem(item("退出 ContextSync OSS", #selector(quit), key: "q"))
         statusItem.menu = menu
         refreshMenu()
@@ -254,6 +258,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func openAboutPanel() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(nil)
+    }
 
     @objc private func copyEndpoint() {
         guard let server else { return }

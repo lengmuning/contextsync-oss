@@ -5,51 +5,56 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="ContextSyncOSS"
 EXEC_TARGET="ContextSyncApp"
 APP_DIR="$ROOT_DIR/dist/$APP_NAME.app"
-CONTENTS_DIR="$APP_DIR/Contents"
-MACOS_DIR="$CONTENTS_DIR/MacOS"
-RES_DIR="$CONTENTS_DIR/Resources"
 BIN_PATH="$ROOT_DIR/.build/release/$EXEC_TARGET"
+ICON_SVG="$ROOT_DIR/assets/ContextSyncLogo.svg"
+TEMPLATE_SVG="$ROOT_DIR/assets/ContextSyncTemplate.svg"
 
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "Release binary not found at $BIN_PATH. Run 'swift build -c release' first." >&2
   exit 1
 fi
 
-rm -rf "$APP_DIR"
+if [[ ! -f "$ICON_SVG" ]]; then
+  echo "App logo SVG not found at $ICON_SVG." >&2
+  exit 1
+fi
+
+TMP_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/contextsync-oss-stage.XXXXXX")"
+trap 'rm -rf "$TMP_WORK_DIR"' EXIT
+
+STAGE_APP_DIR="$TMP_WORK_DIR/$APP_NAME.app"
+CONTENTS_DIR="$STAGE_APP_DIR/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+RES_DIR="$CONTENTS_DIR/Resources"
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 
-cp "$ROOT_DIR/assets/ContextSyncLogo.svg" "$RES_DIR/"
-cp "$ROOT_DIR/assets/ContextSyncTemplate.svg" "$RES_DIR/"
+cp "$ICON_SVG" "$RES_DIR/ContextSyncLogo.svg"
+cp "$TEMPLATE_SVG" "$RES_DIR/ContextSyncTemplate.svg"
 
 if [[ -d "$ROOT_DIR/.build/release/ContextSyncOSS_ContextSyncApp.bundle" ]]; then
   cp -R "$ROOT_DIR/.build/release/ContextSyncOSS_ContextSyncApp.bundle" "$RES_DIR/"
 fi
 
-ICON_SVG="$ROOT_DIR/assets/ContextSyncLogo.svg"
-TMP_ICON_DIR="$(mktemp -d "${TMPDIR:-/tmp}/contextsync-oss-icon.XXXXXX")"
-trap 'rm -rf "$TMP_ICON_DIR"' EXIT
-
-RENDERER="$TMP_ICON_DIR/render-icon"
-ICON_OK=0
-if swiftc -O "$ROOT_DIR/scripts/render-icon.swift" -o "$RENDERER" >/dev/null 2>&1; then
-  ICONSET="$TMP_ICON_DIR/AppIcon.iconset"
-  mkdir -p "$ICONSET"
-  ICON_OK=1
-  for size in 16 32 128 256 512; do
-    double=$((size * 2))
-    "$RENDERER" "$ICON_SVG" "$ICONSET/icon_${size}x${size}.png" "$size" || ICON_OK=0
-    "$RENDERER" "$ICON_SVG" "$ICONSET/icon_${size}x${size}@2x.png" "$double" || ICON_OK=0
-  done
-else
-  echo "warning: failed to compile icon renderer; app will ship without AppIcon.icns" >&2
+# 每次都在 staging 目录从源 SVG 渲染各尺寸 PNG 并生成 AppIcon.icns，防止 Finder 提前缓存空包图标。
+RENDERER="$TMP_WORK_DIR/render-icon"
+if ! swiftc -O "$ROOT_DIR/scripts/render-icon.swift" -o "$RENDERER" >/dev/null 2>&1; then
+  echo "error: failed to compile icon renderer ($ROOT_DIR/scripts/render-icon.swift)" >&2
+  exit 1
 fi
 
-if [[ "$ICON_OK" == 1 ]]; then
-  if ! iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns" 2>/dev/null; then
-    python3 - "$ICONSET" "$RES_DIR/AppIcon.icns" <<'PY'
+ICONSET="$TMP_WORK_DIR/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  double=$((size * 2))
+  "$RENDERER" "$ICON_SVG" "$ICONSET/icon_${size}x${size}.png" "$size"
+  "$RENDERER" "$ICON_SVG" "$ICONSET/icon_${size}x${size}@2x.png" "$double"
+done
+
+if ! iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns" 2>/dev/null; then
+  python3 - "$ICONSET" "$RES_DIR/AppIcon.icns" <<'PY'
 import os, struct, sys
 iconset, out_path = sys.argv[1], sys.argv[2]
 mapping = [
@@ -72,7 +77,11 @@ for fourcc, filename in mapping:
 with open(out_path, "wb") as f:
     f.write(b"icns" + struct.pack(">I", 8 + len(chunks)) + chunks)
 PY
-  fi
+fi
+
+if [[ ! -s "$RES_DIR/AppIcon.icns" ]]; then
+  echo "error: failed to generate AppIcon.icns" >&2
+  exit 1
 fi
 
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
@@ -112,6 +121,17 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP_DIR"
-codesign --verify --deep --strict "$APP_DIR"
+codesign --force --deep --sign - "$STAGE_APP_DIR"
+codesign --verify --deep --strict "$STAGE_APP_DIR"
+
+mkdir -p "$ROOT_DIR/dist"
+rm -rf "$APP_DIR"
+mv "$STAGE_APP_DIR" "$APP_DIR"
+touch "$APP_DIR"
+
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$LSREGISTER" ]]; then
+  "$LSREGISTER" -f "$APP_DIR" >/dev/null 2>&1 || true
+fi
+
 echo "Built $APP_DIR"

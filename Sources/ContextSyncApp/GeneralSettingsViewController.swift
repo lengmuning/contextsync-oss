@@ -122,10 +122,44 @@ final class GeneralSettingsViewController: NSViewController {
         cloudHintRow = grid.row(at: 8)
         grid.translatesAutoresizingMaskIntoConstraints = false
 
+        let logoView = NSImageView()
+        logoView.image = AppResources.appLogoImage(size: 40)
+        logoView.imageScaling = .scaleProportionallyUpOrDown
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            logoView.widthAnchor.constraint(equalToConstant: 40),
+            logoView.heightAnchor.constraint(equalToConstant: 40)
+        ])
+
+        let appTitle = NSTextField(labelWithString: AppConstants.appDisplayName)
+        appTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        let appSubtitle = NSTextField(labelWithString: "版本 \(AppConstants.appVersion) · Mac 多 Agent 协作控制中心")
+        appSubtitle.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        appSubtitle.textColor = .secondaryLabelColor
+        let brandText = NSStackView(views: [appTitle, appSubtitle])
+        brandText.orientation = .vertical
+        brandText.alignment = .leading
+        brandText.spacing = 2
+        let brandRow = NSStackView(views: [logoView, brandText])
+        brandRow.alignment = .centerY
+        brandRow.spacing = 12
+        brandRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let brandDivider = SettingsUI.separator()
+        brandDivider.translatesAutoresizingMaskIntoConstraints = false
+
         let container = NSView()
+        container.addSubview(brandRow)
+        container.addSubview(brandDivider)
         container.addSubview(grid)
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: container.topAnchor, constant: 24),
+            brandRow.topAnchor.constraint(equalTo: container.topAnchor, constant: 20),
+            brandRow.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
+            brandRow.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -32),
+            brandDivider.topAnchor.constraint(equalTo: brandRow.bottomAnchor, constant: 14),
+            brandDivider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
+            brandDivider.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
+            grid.topAnchor.constraint(equalTo: brandDivider.bottomAnchor, constant: 16),
             grid.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
             grid.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -32),
             grid.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -28),
