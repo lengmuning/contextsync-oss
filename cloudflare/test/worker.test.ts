@@ -33,8 +33,13 @@ function createFakeD1(options: { failEventID?: string } = {}) {
   const logs: LogRow[] = [];
   const marks: MarkRow[] = [];
   let nextId = 1;
+  let schemaBatchCount = 0;
 
   function applyStatement(sql: string, params: unknown[]) {
+    if (sql.trimStart().startsWith("CREATE TABLE IF NOT EXISTS context_logs")) {
+      schemaBatchCount += 1;
+      return;
+    }
     if (sql.startsWith("INSERT OR IGNORE INTO context_logs")) {
       const [
         event_id, project_id, machine_id, agent_name, session_id, thread_id,
@@ -134,7 +139,10 @@ function createFakeD1(options: { failEventID?: string } = {}) {
       for (const stmt of statements) stmt._exec();
     },
     logs,
-    marks
+    marks,
+    getSchemaBatchCount() {
+      return schemaBatchCount;
+    }
   };
 
   return db;
@@ -308,4 +316,56 @@ test("SyncRoom rejects poisoned event individually without blocking valid events
   assert.ok(sockA.sent.some(m => m.event_id === "ev-poison" && m.accepted === false && m.retryable === false));
   assert.ok(sockB.sent.some(m => m.event_id === "ev-good" && m.summary === "Valid event"));
   assert.ok(!sockB.sent.some(m => m.event_id === "ev-poison"));
+});
+
+test("Worker and SyncRoom auto-initialize D1 schema once per database instance", async () => {
+  const database = createFakeD1();
+  const roomInstances = new Map<string, SyncRoom>();
+  const environment: any = {
+    DB: database,
+    AUTH_TOKEN: "secret-token",
+    SYNC_ROOM: {
+      idFromName(roomName: string) { return roomName; },
+      get(roomId: string) {
+        let existingRoom = roomInstances.get(roomId);
+        if (!existingRoom) {
+          existingRoom = new SyncRoom(createFakeRoomState() as any, environment);
+          roomInstances.set(roomId, existingRoom);
+        }
+        return {
+          fetch: (requestUrl: string, requestInit?: RequestInit) =>
+            existingRoom!.fetch(new Request(requestUrl, requestInit))
+        };
+      }
+    }
+  };
+
+  assert.equal(database.getSchemaBatchCount(), 0);
+  const pullResponse = await worker.fetch(
+    new Request("https://worker.example/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "sync_pull", arguments: { project_id: "proj-init" } } })
+    }),
+    environment
+  );
+  assert.equal(pullResponse.status, 200);
+  assert.equal(database.getSchemaBatchCount(), 1);
+
+  const pushResponse = await worker.fetch(
+    new Request("https://worker.example/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "sync_push", arguments: { project_id: "proj-init", summary: "first event" } }
+      })
+    }),
+    environment
+  );
+  assert.equal(pushResponse.status, 200);
+  assert.equal(database.getSchemaBatchCount(), 1);
+  assert.equal(database.logs.length, 1);
 });

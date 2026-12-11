@@ -103,6 +103,56 @@ export function normalizeEvent(raw: unknown, projectID?: string): Normalized {
 // 时间比较统一用 julianday()，避免不同精度的 ISO 字符串按字典序比较出错。
 // ---------------------------------------------------------------------------
 
+const initializedDatabases = new WeakSet<D1Database>();
+const initializingDatabases = new WeakMap<D1Database, Promise<void>>();
+
+async function ensureSchema(database: D1Database): Promise<void> {
+  if (initializedDatabases.has(database)) return;
+  let pending = initializingDatabases.get(database);
+  if (!pending) {
+    pending = (async () => {
+      await database.batch([
+        database.prepare(
+          `CREATE TABLE IF NOT EXISTS context_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            project_id TEXT NOT NULL,
+            machine_id TEXT NOT NULL,
+            agent_name TEXT NOT NULL,
+            session_id TEXT,
+            thread_id TEXT,
+            parent_session_id TEXT,
+            is_main_thread INTEGER NOT NULL DEFAULT 1,
+            repo_remote TEXT,
+            branch TEXT,
+            commit_sha TEXT,
+            summary TEXT NOT NULL,
+            files_changed TEXT NOT NULL DEFAULT '[]',
+            next_steps TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            deleted_at TEXT,
+            deleted_by TEXT
+          )`
+        ),
+        database.prepare("CREATE INDEX IF NOT EXISTS idx_context_project_id ON context_logs(project_id, id DESC)"),
+        database.prepare(
+          `CREATE TABLE IF NOT EXISTS deletion_marks (
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL DEFAULT '',
+            deleted_up_to TEXT NOT NULL,
+            PRIMARY KEY (project_id, session_id)
+          )`
+        )
+      ]);
+      initializedDatabases.add(database);
+    })().finally(() => {
+      initializingDatabases.delete(database);
+    });
+    initializingDatabases.set(database, pending);
+  }
+  await pending;
+}
+
 function insertStatement(db: D1Database, ev: ContextEvent): D1PreparedStatement {
   return db.prepare(
     `INSERT OR IGNORE INTO context_logs(event_id, project_id, machine_id, agent_name, session_id, thread_id, parent_session_id, is_main_thread,
@@ -175,6 +225,7 @@ async function handleTool(rpc: any, env: Env): Promise<Response> {
 
   if (name === "sync_pull") {
     if (!projectID) return rpcError(rpc.id, -32602, "project_id is required");
+    await ensureSchema(env.DB);
     const parsed = Number.parseInt(String(args.limit ?? "10"), 10);
     const limit = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 100) : 10;
     const rows = await env.DB.prepare("SELECT * FROM context_logs WHERE project_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT ?").bind(projectID, limit).all();
@@ -182,6 +233,7 @@ async function handleTool(rpc: any, env: Env): Promise<Response> {
   }
   if (name === "deletion_marks") {
     if (!projectID) return rpcError(rpc.id, -32602, "project_id is required");
+    await ensureSchema(env.DB);
     const rows = await env.DB.prepare("SELECT session_id, deleted_up_to FROM deletion_marks WHERE project_id = ?").bind(projectID).all();
     return rpcResult(rpc.id, JSON.stringify(rows.results));
   }
@@ -290,6 +342,7 @@ export class SyncRoom {
     const normalized = normalizeEvent(raw);
     if (!normalized.ok) return json({ error: normalized.error }, 400);
     if (this.pending.length > 0) await this.flush();
+    await ensureSchema(this.env.DB);
     const ev = normalized.event;
     await this.env.DB.batch(this.statementsFor(ev));
     this.broadcast(ev, null);
@@ -320,6 +373,7 @@ export class SyncRoom {
         }
         return;
       }
+      await ensureSchema(this.env.DB);
       let failed: Pending[] = [];
       try {
         // 按原始顺序整批执行（删除与写入的先后关系保持不变）。

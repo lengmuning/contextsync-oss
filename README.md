@@ -42,4 +42,15 @@ open dist/ContextSyncOSS.app
 3. **`sync_status` 自检返回**
    - 返回当前连接的原始 `clientInfo.name`、最终识别结果、匹配规则来源，以及目标 Worker 与有效云同步授权状态。
 
+## Cloudflare 部署（关联 GitHub 自动部署）
+
+仓库根目录与 `cloudflare/` 子目录均提供 Wrangler 4 配置，在 Cloudflare Dashboard 中无需手动填写 `database_id` 或预先执行建表 SQL：
+
+1. 打开 **Cloudflare Dashboard → Workers & Pages → Create → Import a repository**，选择本 GitHub 仓库；
+2. 构建配置保持默认即可（**Root directory** 用默认的 `/` 或填 `cloudflare` 均可，**Deploy command** 为 `npx wrangler deploy`）：
+   - Wrangler 4 会自动绑定或创建名为 `contextsync_oss_db` 的 D1 数据库，并创建 `SyncRoom` Durable Object；
+   - Worker 首次收到请求时会自动幂等初始化 `context_logs` 与 `deletion_marks` 表；
+3. 部署完成后，在 Worker 的 **Settings → Variables and Secrets** 中添加 Secret `AUTH_TOKEN`；
+4. 在 Mac 端 `ContextSync OSS` 设置 → **通用** → **云同步** 填入 `wss://<your-worker>.workers.dev/ws` 与 `AUTH_TOKEN`。
+
 更多接入配置见 [docs/mcp-configs.md](docs/mcp-configs.md)，产品定位见 [docs/positioning.md](docs/positioning.md)。

@@ -1,0 +1,21 @@
+name = "context-sync-oss"
+main = "cloudflare/src/index.ts"
+compatibility_date = "2026-12-01"
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "contextsync_oss_db"
+
+[[durable_objects.bindings]]
+name = "SYNC_ROOM"
+class_name = "SyncRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SyncRoom"]
+
+[vars]
+MAX_MESSAGE_BYTES = "32768"

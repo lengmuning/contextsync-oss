@@ -2,10 +2,12 @@ name = "context-sync-oss"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
+[observability]
+enabled = true
+
 [[d1_databases]]
 binding = "DB"
 database_name = "contextsync_oss_db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
 
 [[durable_objects.bindings]]
 name = "SYNC_ROOM"
